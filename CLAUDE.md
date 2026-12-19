@@ -16,7 +16,7 @@ One-page site for Bakkerij Gevaert, Polderstraat 55, 8301 Heist-aan-Zee. Designe
 ```bash
 npm i -D tailwindcss@3.4.16                                   # once
 npm run dev                                                   # Tailwind watch + server on http://localhost:3000
-npm run build                                                 # minified css/site.css before publishing
+npm run css                                                   # minified css/site.css before publishing
 npx tailwindcss -i input.css -o css/site.css --watch          # while editing
 npx tailwindcss -i input.css -o css/site.css --minify         # before publishing
 python3 -m http.server 3000                                   # preview on http://localhost:3000
