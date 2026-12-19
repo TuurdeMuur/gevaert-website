@@ -1,4 +1,8 @@
 {
+  "scripts": {
+    "dev": "npx tailwindcss -i input.css -o css/site.css --watch & python3 -m http.server 3000",
+    "build": "npx tailwindcss -i input.css -o css/site.css --minify"
+  },
   "devDependencies": {
     "tailwindcss": "^3.4.16"
   }
