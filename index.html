@@ -241,10 +241,12 @@
    VAKANTIE_SHEET: link naar de Google Sheet, gepubliceerd als CSV
    (Bestand > Delen > Publiceren op internet > CSV).
    Antwoordsheet van een Google Formulier, landinstelling Nederland (datums als 5-11-2026).
-   Kolommen worden op naam gezocht: Eerste dag gesloten (of Van) | Laatste dag gesloten (of Tot) | Bericht (optioneel)
+   Kolommen worden op naam gezocht: Timestamp (of Tijdstempel) | Eerste dag gesloten (of Van) | Laatste dag gesloten (of Tot) | Bericht (optioneel)
+   Alleen de nieuwste inzending telt: een fout zet je recht door het formulier opnieuw in te vullen.
    ============================================================ */
 const VAKANTIE_SHEET = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vT1soWZPJZrBQiBdTv3UcUQCAVK5kKlUPnYrlMel5BVONI63cPPilBzGMzyoZIkHpEJZMG2AkC-xWDs/pub?gid=842228931&single=true&output=csv';
 const BANNER_DAGEN_VOORAF = 14; // banner verschijnt zoveel dagen voor de vakantie
+const MAX_VAKANTIE_DAGEN = 45;  // langste vakantie (gesloten dagen, eerste en laatste dag inbegrepen); langer is een invulfout: dan geen banner
 const OPEN_DAGEN = [0, 1, 2, 5, 6]; // zo, ma, di, vr, za (wo en do gesloten)
 
 const nu = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Brussels' }));
@@ -252,23 +254,53 @@ const vandaag = new Date(nu.getFullYear(), nu.getMonth(), nu.getDate());
 const dagFmt = d => d.toLocaleDateString('nl-BE', { weekday: 'long', day: 'numeric', month: 'long' });
 const kortFmt = d => d.toLocaleDateString('nl-BE', { day: 'numeric', month: 'long' });
 
+function maakDatum(j, m, d) { // null als de dag niet bestaat (bv. 31-2)
+  const x = new Date(j, m - 1, d);
+  return x.getMonth() === m - 1 && x.getDate() === d ? x : null;
+}
 function leesDatum(s) {
   s = (s || '').trim();
   let m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/); // 3/8/2027
-  if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+  if (m) return maakDatum(+m[3], +m[2], +m[1]);
   m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);                 // 2027-08-03
-  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  if (m) return maakDatum(+m[1], +m[2], +m[3]);
   return null;
+}
+function leesTijdstempel(s) { // 22-12-2026 11:49:30 of 22/12/2026 11:49:30, in milliseconden
+  const m = (s || '').trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  const dag = m && maakDatum(+m[3], +m[2], +m[1]);
+  return dag ? dag.getTime() + ((+m[4] || 0) * 3600 + (+m[5] || 0) * 60 + (+m[6] || 0)) * 1000 : null;
+}
+const dagenTussen = (a, b) => Math.round((b - a) / 864e5);
+function corrigeerPeriode(van, tot) { // vangt invulfouten op; null = geen banner
+  if (!van || !tot) return null;
+  const geldig = (a, b) => b && b >= a && dagenTussen(a, b) + 1 <= MAX_VAKANTIE_DAGEN;
+  let p = null;
+  if (tot >= van) {
+    if (geldig(van, tot)) p = { van, tot };
+  } else {
+    // verkeerd jaar: laatste dag met het jaar van de eerste dag, of het jaar erna (vakantie over nieuwjaar)
+    const t = [0, 1].map(j => maakDatum(van.getFullYear() + j, tot.getMonth() + 1, tot.getDate())).find(t => geldig(van, t));
+    if (t) p = { van, tot: t };
+    else if (geldig(tot, van)) p = { van: tot, tot: van }; // omgewisselde datums
+  }
+  const grens = j => new Date(vandaag.getFullYear() + j, vandaag.getMonth(), vandaag.getDate());
+  return p && p.van >= grens(-2) && p.van <= grens(2) ? p : null; // meer dan 2 jaar ernaast: invulfout
 }
 function leesCsv(tekst) {
   const rijen = tekst.trim().split(/\r?\n/).map(r =>
     (r.match(/("([^"]|"")*"|[^,]*)(,|$)/g) || []).map(c => c.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"').trim()));
-  // kolommen op naam zoeken, zodat ook een Google Form (met Tijdstempel vooraan) werkt
+  // kolommen op naam zoeken, zodat ook een Google Form (met Timestamp vooraan) werkt
   const kop = rijen[0].map(k => k.toLowerCase());
   const kolom = (namen, standaard) => { const i = kop.findIndex(k => namen.some(n => k.startsWith(n))); return i < 0 ? standaard : i; };
   const iVan = kolom(['eerste', 'van'], 0), iTot = kolom(['laatste', 'tot'], 1), iBericht = kolom(['bericht'], -1); // geen berichtkolom: standaardtekst
-  return rijen.slice(1).map(kol => ({ van: leesDatum(kol[iVan]), tot: leesDatum(kol[iTot]), bericht: kol[iBericht] || '' }))
-    .filter(p => p.van && p.tot);
+  const iTijd = kop.findIndex(k => k.includes('timestamp') || k.includes('tijdstempel'));
+  // alleen de nieuwste inzending telt; zonder leesbare tijdstempel de laatste niet-lege rij
+  const data = rijen.slice(1).filter(kol => kol.some(c => c !== ''));
+  let rij = data[data.length - 1], nieuwste = -Infinity;
+  if (iTijd >= 0) data.forEach(kol => { const t = leesTijdstempel(kol[iTijd]); if (t !== null && t >= nieuwste) { nieuwste = t; rij = kol; } });
+  const p = rij && corrigeerPeriode(leesDatum(rij[iVan]), leesDatum(rij[iTot]));
+  return p ? [{ ...p, bericht: rij[iBericht] || '' }] : []; // geen terugval op een oudere rij
 }
 function eersteOpenDag(na) {
   const d = new Date(na); d.setDate(d.getDate() + 1);
